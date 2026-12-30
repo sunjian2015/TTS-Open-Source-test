@@ -90,7 +90,7 @@ config_path = f'{model_dir}/config.json'
 voice_dir = f'{model_dir}/voices'
 repo_id = 'hexgrad/Kokoro-82M-v1.1-zh'
 
-def run(pipelien, voices, SR, repeat):
+def run(pipeline, voices, SR, repeat):
     for voice in voices:
         total_time = 0
         total_duration = 0
@@ -135,6 +135,59 @@ def run(pipelien, voices, SR, repeat):
         # sf.write(f'{voice.split("/")[-1].split(".")[0]}.wav', wav, SR)
         sf.write(f'{voice}.wav', wav, SR)
 
+def split_long_text(sentences, max_length=100):
+    chunks = []
+    current = ''
+    for s in sentences:
+        if len(s) > max_length:
+            if current:
+                chunks.append(current)
+                current = ""
+            chunks.append(s)
+        elif len(current) + len(s) <= max_length:
+            current += s
+        else:
+            chunks.append(current)
+            current = s
+    if current:
+        chunks.append(current)
+    return chunks
+
+def test_long_text(pipeline, text, voice, SR):
+    # 长文本切分
+    sentences = re.split(r'(?<=[。！？；!?;])|\n+', text)
+    chunks = split_long_text(sentences)
+
+    # 开始合成
+    voice_path = f'{voice_dir}/{voice}.pt'
+
+    t = time.perf_counter()
+    wavs = []
+    for chunk in chunks:
+        print(chunk)
+        # for i in range(len(chunk)):
+        generator = pipeline(
+            chunk,
+            voice=voice_path, # <= change voice here
+            split_pattern=r'\n+',
+            speed=1,
+        )
+        result = next(generator)
+        wav = result.output.audio.detach().cpu().numpy().reshape(-1)
+        # if i == 0 and len(wavs) > 0:
+        #     wav = np.concatenate([np.zeros(1200), wav]) #句子之间停顿约0.2秒
+        wavs.append(wav)
+    
+    torch.cuda.synchronize()
+    delta_t = time.perf_counter() - t
+    print(f'use time: {delta_t}, total voices: {len(wavs)}')
+
+    trim_len = int(SR * 0.5) # 裁掉 400 毫秒
+    for i in range(len(wavs)):
+        wavs[i] = wavs[i][:-trim_len]
+    wav = np.concatenate(wavs)
+    sf.write(f'kokoro_long_{voice}.wav', wav, SR)
+
 if __name__=='__main__':
     text = '理想L6，为家庭而生的中大型SUV。车长4925毫米，轴距2920毫米，后排腿部空间超两拳。满油满电续航1390公里，城市用电、长途用油。24.98万起，把家装进车里。'
     # voices = os.listdir(voice_dir)
@@ -174,7 +227,14 @@ if __name__=='__main__':
     g2p_tokenizer_dir = '/data/sunjian18534/models/g2pw/bert-base-chinese'
     use_cuda = False if device.type == 'cpu' else True
     pipeline.g2p.frontend = G2PWFrontend(g2p_model_dir, g2p_tokenizer_dir, use_cuda)
-    # text = '参差的人参摆在铺着红布的柜台上，掌柜的系着围裙，一边削苹果一边招呼："客官，要不要尝尝？便宜得很！"门外传来一阵号角声，几个士兵扛着枪走过，为首的少年将军身着铠甲，头戴金冠，好生威风。他曾在塞外宿营三宿，历经磨难，如今凯旋，朝廷要给他加官晋爵，他却宁愿归隐山林，种几亩薄田，读几卷旧书，弹一曲清音，倒也自在。只是这念头一说出口，便被人当作笑话传遍了都城，都说他假清高，其实心里藏着大志向。'
-    run(pipeline, voices[:1], SR, 1)
+    
+    # run(pipeline, voices[:1], SR, 1)
+
+    texts = []
+    with open('twgx.txt') as fin:
+        for line in fin:
+            texts.append(line.strip())
+    text = ''.join(texts)
+    test_long_text(pipeline, text, 'zf_001', SR)
 
 
